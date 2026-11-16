@@ -35,7 +35,7 @@ module.exports = function requireAdmin(req, res, next) {
       return next();
     }
 
-    if (!['admin', 'reception'].includes(role)) {
+    if (!['admin', 'superadmin', 'super_admin', 'reception'].includes(role)) {
       return res.status(403).json({ error: 'Admin only' });
     }
 

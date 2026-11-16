@@ -6,6 +6,25 @@ const { RentalStatus, ItemStatus } = require('../types');
 const { invalidateItemsCache } = require('./itemController');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 
+function canAccessRentalFinancials(req) {
+  const role = String(req.get('x-user-role') || req.headers['x-user-role'] || '')
+    .trim()
+    .toLowerCase();
+  return ['admin', 'superadmin', 'super_admin'].includes(role);
+}
+
+function sanitizeRentalForRole(rental, canAccess) {
+  if (canAccess || !rental) return rental;
+  const obj = typeof rental.toObject === 'function' ? rental.toObject() : { ...rental };
+  delete obj.rate;
+  delete obj.total;
+  delete obj.advance;
+  delete obj.securityAmount;
+  delete obj.discount;
+  delete obj.penalty;
+  return obj;
+}
+
 // GET /api/rentals
 exports.getRentals = async (req, res) => {
   try {
@@ -16,11 +35,16 @@ exports.getRentals = async (req, res) => {
     } else {
       filter.branch = targetBranch;
     }
-    const rentals = await Rental.find(filter)
+    let query = Rental.find(filter)
       .populate('item', 'customId name designer category subcategory size color pricePerDay quantity status image branch')
       .populate('customer', 'customId name phone email tier branch')
-      .sort({ createdAt: -1 })
-      .lean();
+      .sort({ createdAt: -1 });
+
+    if (!canAccessRentalFinancials(req)) {
+      query = query.select('-rate -discount -penalty -advance -securityAmount -total');
+    }
+
+    const rentals = await query.lean();
     res.json(rentals);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -30,10 +54,15 @@ exports.getRentals = async (req, res) => {
 // GET /api/rentals/:id
 exports.getRental = async (req, res) => {
   try {
-    const rental = await Rental.findOne({ customId: req.params.id })
+    let query = Rental.findOne({ customId: req.params.id })
       .populate('item', 'customId name designer category subcategory size color pricePerDay quantity status image branch')
-      .populate('customer', 'customId name phone email tier branch')
-      .lean();
+      .populate('customer', 'customId name phone email tier branch');
+
+    if (!canAccessRentalFinancials(req)) {
+      query = query.select('-rate -discount -penalty -advance -securityAmount -total');
+    }
+
+    const rental = await query.lean();
     if (!rental) return res.status(404).json({ error: 'Rental not found' });
     res.json(rental);
   } catch (err) {
@@ -247,7 +276,7 @@ exports.createRental = async (req, res) => {
     await customer.save();
 
     const populatedRental = await Rental.findById(rental._id).populate('item customer');
-    res.status(201).json(populatedRental);
+    res.status(201).json(sanitizeRentalForRole(populatedRental, canAccessRentalFinancials(req)));
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -342,7 +371,7 @@ exports.updateRental = async (req, res) => {
       if (updates.drycleanCompleted === true && !updates.drycleanCompletedBy) {
         return res.status(400).json({ error: 'Employee name is required to mark dryclean as completed.' });
       }
-    } else if (userRole !== 'admin' && userRole !== 'reception') {
+    } else if (!['admin', 'superadmin', 'super_admin', 'reception'].includes(userRole)) {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -521,7 +550,7 @@ exports.updateRental = async (req, res) => {
     invalidateItemsCache();
     const populatedRental = await Rental.findById(rental._id).populate('item customer');
     console.info('[rentals] update successful', { id: rental._id, billNo: rental.billNo, status: rental.status });
-    res.json(populatedRental);
+    res.json(sanitizeRentalForRole(populatedRental, canAccessRentalFinancials(req)));
   } catch (err) {
     console.error('[rentals] update error', { id: req.params.id, error: err.message });
     res.status(400).json({ error: err.message });

@@ -38,7 +38,7 @@ exports.signup = async (req, res) => {
       email: email ? String(email).trim().toLowerCase() : undefined,
       passwordHash,
       rawPassword: String(password),
-      role: ['admin', 'reception'].includes(role) ? role : 'employee',
+      role: ['admin', 'superadmin', 'super_admin', 'reception'].includes(role) ? role : 'employee',
       status: status === 'active' ? 'active' : 'pending',
       branch: branch || 'Shop 1',
     });
@@ -90,7 +90,7 @@ exports.login = async (req, res) => {
     }
 
     // Admin and Reception can access both shops! Only regular employees are restricted to their assigned shop.
-    if (!['admin', 'reception'].includes(user.role) && branch && user.branch && branch !== user.branch) {
+    if (!['admin', 'superadmin', 'super_admin', 'reception'].includes(user.role) && branch && user.branch && branch !== user.branch) {
       return res.status(403).json({
         error: 'Correct the shop name. You are not able to access the other shop.'
       });
@@ -112,7 +112,7 @@ exports.login = async (req, res) => {
       status: user.status,
       phone: user.phone,
       email: user.email,
-      branch: ['admin', 'reception'].includes(user.role) ? (branch || user.branch || 'Shop 1') : (user.branch || branch || 'Shop 1'),
+      branch: ['admin', 'superadmin', 'super_admin', 'reception'].includes(user.role) ? (branch || user.branch || 'Shop 1') : (user.branch || branch || 'Shop 1'),
     });
   } catch (err) {
     res.status(400).json({ error: err.message });

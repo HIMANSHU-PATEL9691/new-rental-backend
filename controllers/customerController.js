@@ -1,5 +1,12 @@
 const Customer = require('../models/Customer');
 
+function canAccessLifetimeValue(req) {
+  const role = String(req.get('x-user-role') || req.headers['x-user-role'] || '')
+    .trim()
+    .toLowerCase();
+  return ['admin', 'superadmin', 'super_admin'].includes(role);
+}
+
 // GET /api/customers
 exports.getCustomers = async (req, res) => {
   try {
@@ -10,7 +17,12 @@ exports.getCustomers = async (req, res) => {
     } else {
       filter.branch = targetBranch;
     }
-    const customers = await Customer.find(filter).sort({ createdAt: -1 }).lean();
+
+    let query = Customer.find(filter).sort({ createdAt: -1 });
+    if (!canAccessLifetimeValue(req)) {
+      query = query.select('-totalSpent');
+    }
+    const customers = await query.lean();
     res.json(customers);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -20,7 +32,11 @@ exports.getCustomers = async (req, res) => {
 // GET /api/customers/:id
 exports.getCustomer = async (req, res) => {
   try {
-    const customer = await Customer.findOne({ customId: req.params.id }).lean();
+    let query = Customer.findOne({ customId: req.params.id });
+    if (!canAccessLifetimeValue(req)) {
+      query = query.select('-totalSpent');
+    }
+    const customer = await query.lean();
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
     res.json(customer);
   } catch (err) {
@@ -34,7 +50,11 @@ exports.createCustomer = async (req, res) => {
     // Frontend sends name,phone,tier and optionally email - model auto-adds totalSpent=0, rentals=0, joined=now, customId
     const customer = new Customer(req.body);
     await customer.save();
-    res.status(201).json(customer);
+    const result = customer.toObject();
+    if (!canAccessLifetimeValue(req)) {
+      delete result.totalSpent;
+    }
+    res.status(201).json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -43,11 +63,15 @@ exports.createCustomer = async (req, res) => {
 // PATCH /api/customers/:id
 exports.updateCustomer = async (req, res) => {
   try {
-    const customer = await Customer.findOneAndUpdate(
+    let query = Customer.findOneAndUpdate(
       { customId: req.params.id },
       req.body,
       { new: true }
     );
+    if (!canAccessLifetimeValue(req)) {
+      query = query.select('-totalSpent');
+    }
+    const customer = await query.lean();
     if (!customer) return res.status(404).json({ error: 'Customer not found' });
     res.json(customer);
   } catch (err) {
