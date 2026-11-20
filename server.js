@@ -180,6 +180,41 @@ async function fixIndexes() {
   }
 }
 
+async function migrateBillSecurityData() {
+  try {
+    const Rental = require('./models/Rental');
+    const bills = await Rental.aggregate([
+      { $match: { billNo: { $exists: true, $ne: '' } } },
+      {
+        $group: {
+          _id: '$billNo',
+          count: { $sum: 1 },
+          totalSecurity: { $sum: '$securityAmount' },
+          maxBillSec: { $max: '$billSecurityAmount' }
+        }
+      },
+      { $match: { count: { $gt: 1 } } }
+    ]);
+
+    for (const bill of bills) {
+      const billNo = bill._id;
+      const totalSec = Math.max(bill.totalSecurity || 0, bill.maxBillSec || 0);
+      if (totalSec > 0) {
+        const rentals = await Rental.find({ billNo });
+        const allPending = rentals.every(r => r.status !== 'returned');
+        if (allPending) {
+          await Rental.updateMany(
+            { billNo },
+            { $set: { billSecurityAmount: totalSec, securityAmount: 0 } }
+          );
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[DB] Bill security migration warning:', err.message);
+  }
+}
+
 if (!process.env.MONGODB_URI) {
   dbReady = false;
   dbError = 'MONGODB_URI is missing in .env file';
@@ -193,6 +228,7 @@ if (!process.env.MONGODB_URI) {
       await migrateBranchData();
       await fixIndexes();
       await migrateFilesToCloudinary();
+      await migrateBillSecurityData();
     })
     .catch((err) => {
       dbReady = false;

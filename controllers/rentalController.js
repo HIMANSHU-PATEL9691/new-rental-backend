@@ -10,7 +10,7 @@ function canAccessRentalFinancials(req) {
   const role = String(req.get('x-user-role') || req.headers['x-user-role'] || '')
     .trim()
     .toLowerCase();
-  return ['admin', 'superadmin', 'super_admin'].includes(role);
+  return ['admin', 'superadmin', 'super_admin', 'reception', 'employee'].includes(role);
 }
 
 function sanitizeRentalForRole(rental, canAccess) {
@@ -147,6 +147,7 @@ exports.createRental = async (req, res) => {
       remark = '',
       advance = 0,
       securityAmount = 0,
+      billSecurityAmount = 0,
       securityReturned = false,
       securityReturnedAt = null,
       signature = '',
@@ -250,6 +251,7 @@ exports.createRental = async (req, res) => {
         remark,
         advance: Number(advance) || 0,
         securityAmount: Number(securityAmount) || 0,
+        billSecurityAmount: Number(billSecurityAmount != null ? billSecurityAmount : securityAmount) || 0,
         securityReturned: Boolean(securityReturned),
         securityReturnedAt: securityReturnedAt ? new Date(securityReturnedAt) : null,
         signature: finalSignature,
@@ -336,6 +338,9 @@ exports.updateRental = async (req, res) => {
     if (updates.returnedAt) {
       updates.returnedAt = new Date(updates.returnedAt);
     }
+    if (updates.billSecurityAmount != null) {
+      updates.billSecurityAmount = Number(updates.billSecurityAmount) || 0;
+    }
 
     if (typeof updates.signature === 'string' && updates.signature.startsWith('data:image/')) {
       try {
@@ -352,7 +357,7 @@ exports.updateRental = async (req, res) => {
     });
 
     const allowedEmployeeUpdates = ['remarkCompleted', 'remarkConfirmedBy', 'fittingCompleted', 'fittingCompletedBy', 'drycleanCompleted', 'drycleanCompletedBy'];
-    const allowedEmployeeDeliveryUpdates = ['status', 'advance', 'securityReturned', 'securityReturnedAt', 'returnedAt'];
+    const allowedEmployeeDeliveryUpdates = ['status', 'advance', 'securityReturned', 'securityReturnedAt', 'returnedAt', 'billSecurityAmount', 'securityAmount'];
     const isReadyUpdate = updateKeys.length > 0 && updateKeys.every(update => allowedEmployeeUpdates.includes(update));
     const isDeliveryUpdate = updateKeys.length > 0 && updateKeys.every(update =>
       [...allowedEmployeeUpdates, ...allowedEmployeeDeliveryUpdates].includes(update)
@@ -396,6 +401,64 @@ exports.updateRental = async (req, res) => {
     }
     const rental = await Rental.findOne({ customId: req.params.id }).populate('item customer');
     if (!rental) return res.status(404).json({ error: 'Rental not found' });
+
+    // Bill-Level Refund Logic for multiple items under the same bill
+    if (rental.billNo && (updates.status === RentalStatus.RETURNED || (rental.status === RentalStatus.RETURNED && updates.securityReturned != null))) {
+      const billRentals = await Rental.find({ billNo: rental.billNo });
+
+      // Determine total eligible security deposit for the whole bill
+      let billSecurityAmount = 0;
+      const withBillSec = billRentals.find((r) => (Number(r.billSecurityAmount) || 0) > 0);
+      if (withBillSec) {
+        billSecurityAmount = Number(withBillSec.billSecurityAmount) || 0;
+      } else {
+        billSecurityAmount = billRentals.reduce((sum, r) => sum + (Number(r.securityAmount) || 0), 0);
+      }
+
+      // Check whether any other items under that bill are still pending return
+      const otherPendingRentals = billRentals.filter((r) => 
+        String(r._id) !== String(rental._id) && r.status !== RentalStatus.RETURNED
+      );
+
+      if (otherPendingRentals.length > 0) {
+        // Condition 3: If items remain pending, do not process the security refund!
+        updates.securityReturned = false;
+        updates.securityReturnedAt = null;
+        updates.securityAmount = 0;
+        if (billSecurityAmount > 0) {
+          updates.billSecurityAmount = billSecurityAmount;
+        }
+      } else {
+        // Condition 4: Current return completes the bill's final outstanding item return!
+        // Condition 5: Prevent duplicate refund transactions if return action is repeated
+        const alreadyRefundedOnOther = billRentals.some((r) => 
+          String(r._id) !== String(rental._id) && Boolean(r.securityReturned)
+        );
+
+        if (!alreadyRefundedOnOther && !rental.securityReturned) {
+          // Process the full eligible security refund exactly once on this final item
+          if (billSecurityAmount > 0) {
+            updates.securityReturned = true;
+            updates.securityReturnedAt = updates.securityReturnedAt || new Date();
+            updates.securityAmount = billSecurityAmount;
+            updates.billSecurityAmount = billSecurityAmount;
+
+            // Clear security amounts and flags from all other items under this bill
+            await Rental.updateMany(
+              { billNo: rental.billNo, _id: { $ne: rental._id } },
+              { $set: { securityAmount: 0, securityReturned: false, billSecurityAmount: billSecurityAmount } }
+            );
+          }
+        } else if (alreadyRefundedOnOther) {
+          // Security was already refunded on another item in this bill; prevent duplicate refund
+          updates.securityReturned = false;
+          updates.securityAmount = 0;
+          if (billSecurityAmount > 0) {
+            updates.billSecurityAmount = billSecurityAmount;
+          }
+        }
+      }
+    }
 
     const oldStatus = rental.status;
     const oldPenalty = rental.penalty || 0;

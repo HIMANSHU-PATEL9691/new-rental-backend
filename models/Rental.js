@@ -39,6 +39,7 @@ const rentalSchema = new mongoose.Schema({
   adminReconfirmedAt: { type: Date, default: null },
   advance: { type: Number, default: 0, min: 0 },
   securityAmount: { type: Number, default: 0, min: 0 },
+  billSecurityAmount: { type: Number, default: 0, min: 0 },
   securityReturned: { type: Boolean, default: false },
   securityReturnedAt: { type: Date, default: null },
   signature: { type: String, default: '' },
