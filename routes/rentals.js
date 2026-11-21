@@ -9,6 +9,7 @@ router.get('/', rentalController.getRentals);
 
 // Admin-only: create/update/delete rentals
 router.post('/', requireAdmin, rentalController.createRental);
+router.get('/bill/:billNo', rentalController.getRentalsByBill);
 router.get('/:id', rentalController.getRental);
 router.patch('/:id', rentalController.updateRental);
 router.delete('/:id', requireAdmin, rentalController.deleteRental);

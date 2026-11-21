@@ -70,6 +70,28 @@ exports.getRental = async (req, res) => {
   }
 };
 
+// GET /api/rentals/bill/:billNo - get all items/pieces belonging to a bill
+exports.getRentalsByBill = async (req, res) => {
+  try {
+    const rawBillNo = String(req.params.billNo || '').trim();
+    const cleanBillNo = rawBillNo.replace(/^#+/, '');
+    const billRegex = new RegExp(`^#?${cleanBillNo}$`, 'i');
+    let query = Rental.find({ billNo: billRegex })
+      .populate('item', 'customId name designer category subcategory size color pricePerDay quantity status image branch')
+      .populate('customer', 'customId name phone email tier branch')
+      .sort({ createdAt: 1, customId: 1 });
+
+    if (!canAccessRentalFinancials(req)) {
+      query = query.select('-rate -discount -penalty -advance -securityAmount -total');
+    }
+
+    const rentals = await query.lean();
+    res.json(rentals);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
 function parseDateTimeHelper(dateVal, timeStr, defaultHour = 0, defaultMin = 0) {
   if (!dateVal) return NaN;
   let year, month, day;
