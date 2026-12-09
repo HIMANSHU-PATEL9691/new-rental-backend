@@ -62,6 +62,9 @@ const rentalSchema = new mongoose.Schema({
 rentalSchema.index({ branch: 1, createdAt: -1 });
 rentalSchema.index({ startDate: 1, endDate: 1 });
 rentalSchema.index({ status: 1 });
+rentalSchema.index({ billNo: 1, createdAt: 1 });
+rentalSchema.index({ item: 1, status: 1 });
+rentalSchema.index({ customer: 1 });
 
 rentalSchema.pre('validate', async function(next) {
   if (!this.customId) {

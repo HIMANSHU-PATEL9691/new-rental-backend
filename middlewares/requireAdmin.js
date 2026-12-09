@@ -1,46 +1,67 @@
-module.exports = function requireAdmin(req, res, next) {
+const { isAdminRole, isMultiBranchRole } = require('../utils/authSession');
+
+const ALLOWED_EMPLOYEE_RENTAL_PATCH_KEYS = new Set([
+  'remarkCompleted',
+  'remarkConfirmedBy',
+  'fittingCompleted',
+  'fittingCompletedBy',
+  'drycleanCompleted',
+  'drycleanCompletedBy',
+  'status',
+  'advance',
+  'securityReturned',
+  'securityReturnedAt',
+  'returnedAt',
+  'billSecurityAmount',
+  'securityAmount',
+]);
+
+function requireAdmin(req, res, next) {
   try {
-    const role = String(req.get('x-user-role') || req.headers['x-user-role'] || '')
-      .trim()
-      .toLowerCase();
+    if (!req.user || !req.user.role) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const role = String(req.user.role).trim().toLowerCase();
     const updateKeys = Object.keys(req.body || {});
-    const isEmployeeReadyUpdate =
+
+    const isEmployeeRentalPatch =
       role === 'employee' &&
       req.method === 'PATCH' &&
       req.originalUrl.startsWith('/api/rentals') &&
       updateKeys.length > 0 &&
-      updateKeys.every(key => ['remarkCompleted', 'remarkConfirmedBy', 'fittingCompleted', 'fittingCompletedBy', 'drycleanCompleted', 'drycleanCompletedBy'].includes(key));
+      updateKeys.every((key) => ALLOWED_EMPLOYEE_RENTAL_PATCH_KEYS.has(key));
 
-    const isEmployeeRentalUpdate =
-      role === 'employee' &&
-      req.method === 'PATCH' &&
-      req.originalUrl.startsWith('/api/rentals');
-      
     const canUserAddInventory =
       ['employee', 'reception'].includes(role) &&
       req.method === 'POST' &&
-      req.originalUrl.startsWith('/api/items');
+      (req.originalUrl.startsWith('/api/items') && !req.originalUrl.startsWith('/api/items/upload-excel'));
 
-    console.info('[auth] requireAdmin check', {
-      method: req.method,
-      path: req.originalUrl,
-      role: role || '(missing)',
-      updateKeys,
-      isEmployeeReadyUpdate,
-      isEmployeeRentalUpdate,
-      canUserAddInventory,
-    });
-
-    if (isEmployeeReadyUpdate || isEmployeeRentalUpdate || canUserAddInventory) {
+    if (isEmployeeRentalPatch || canUserAddInventory) {
       return next();
     }
 
-    if (!['admin', 'superadmin', 'super_admin', 'reception'].includes(role)) {
-      return res.status(403).json({ error: 'Admin only' });
+    if (!isMultiBranchRole(role)) {
+      return res.status(403).json({ error: 'Admin or Reception access required' });
     }
 
     next();
   } catch (err) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+}
+
+function requireStrictAdmin(req, res, next) {
+  if (!req.user || !req.user.role) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  if (!isAdminRole(req.user.role)) {
     return res.status(403).json({ error: 'Admin only' });
   }
-};
+  return next();
+}
+
+requireAdmin.strictAdmin = requireStrictAdmin;
+requireAdmin.ALLOWED_EMPLOYEE_RENTAL_PATCH_KEYS = ALLOWED_EMPLOYEE_RENTAL_PATCH_KEYS;
+
+module.exports = requireAdmin;

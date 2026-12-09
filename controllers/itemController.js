@@ -3,6 +3,7 @@ const Item = require('../models/Item');
 const { ItemStatus } = require('../types');
 const XLSX = require('xlsx');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../utils/cloudinary');
+const { isMultiBranchRole, resolveAuthorizedBranch, isSameBranchValue } = require('../utils/authSession');
 
 let itemsCache = null;
 let itemsCacheTime = 0;
@@ -39,8 +40,12 @@ function buildItemIdentifierQuery(identifier, branch) {
 // GET /api/items - list all or filter by status & branch
 exports.getItems = async (req, res) => {
   try {
-    const { status, branch } = req.query;
-    const targetBranch = branch || 'Shop 1';
+    const branchAuth = resolveAuthorizedBranch(req.user, req.query.branch);
+    if (!branchAuth.allowed) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
+    const { status } = req.query;
+    const targetBranch = branchAuth.branch;
     const cacheKey = `${targetBranch}_${status || 'all'}`;
 
     if (itemsCache && itemsCache[cacheKey] && (Date.now() - itemsCacheTime < CACHE_TTL)) {
@@ -56,7 +61,7 @@ exports.getItems = async (req, res) => {
       query.branch = targetBranch;
     }
 
-    const items = await Item.find(query).sort({ createdAt: -1 }).lean();
+    const items = await Item.find(query).select('-__v').sort({ createdAt: -1 }).batchSize(5000).lean();
     if (!itemsCache) itemsCache = {};
     itemsCache[cacheKey] = items;
     itemsCacheTime = Date.now();
@@ -70,11 +75,18 @@ exports.getItems = async (req, res) => {
 // GET /api/items/:id
 exports.getItem = async (req, res) => {
   try {
-    const branch = req.query.branch;
+    const branchAuth = resolveAuthorizedBranch(req.user, req.query.branch);
+    if (!branchAuth.allowed) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
+    const branch = req.query.branch || (!isMultiBranchRole(req.user?.role) ? branchAuth.branch : undefined);
     const query = buildItemIdentifierQuery(req.params.id, branch);
     if (!query) return res.status(404).json({ error: 'Item not found' });
     const item = await Item.findOne(query).lean();
     if (!item) return res.status(404).json({ error: 'Item not found' });
+    if (!isMultiBranchRole(req.user?.role) && !isSameBranchValue(item.branch, branchAuth.branch)) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
     res.json(item);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -84,7 +96,11 @@ exports.getItem = async (req, res) => {
 // POST /api/items — ensures image is uploaded to Cloudinary before saving URL to MongoDB
 exports.createItem = async (req, res) => {
   try {
-    const itemData = { ...req.body };
+    const branchAuth = resolveAuthorizedBranch(req.user, req.body?.branch);
+    if (!branchAuth.allowed) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
+    const itemData = { ...req.body, branch: branchAuth.branch };
 
     // Handle primary image
     if (typeof itemData.image === 'string' && itemData.image.startsWith('data:image/')) {
@@ -140,6 +156,10 @@ exports.createItem = async (req, res) => {
 // PATCH /api/items/:id — ensures image is uploaded to Cloudinary and old replaced image is deleted
 exports.updateItem = async (req, res) => {
   try {
+    const branchAuth = resolveAuthorizedBranch(req.user, req.query.branch || req.body?.branch);
+    if (!branchAuth.allowed) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
     const updateData = { ...req.body };
     const branch = req.query.branch || updateData.branch;
     const query = buildItemIdentifierQuery(req.params.id, branch);
@@ -147,6 +167,9 @@ exports.updateItem = async (req, res) => {
 
     const existingItem = await Item.findOne(query);
     if (!existingItem) return res.status(404).json({ error: 'Item not found' });
+    if (!isMultiBranchRole(req.user?.role) && !isSameBranchValue(existingItem.branch, branchAuth.branch)) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
 
     // Handle updated primary image
     if (typeof updateData.image === 'string' && updateData.image.startsWith('data:image/')) {
@@ -220,9 +243,18 @@ exports.updateItem = async (req, res) => {
 // DELETE /api/items/:id — deletes item and its associated Cloudinary images
 exports.deleteItem = async (req, res) => {
   try {
+    const branchAuth = resolveAuthorizedBranch(req.user, req.query.branch);
+    if (!branchAuth.allowed) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
     const branch = req.query.branch;
     const query = buildItemIdentifierQuery(req.params.id, branch);
     if (!query) return res.status(404).json({ error: 'Item not found' });
+    const existingItem = await Item.findOne(query).lean();
+    if (!existingItem) return res.status(404).json({ error: 'Item not found' });
+    if (!isMultiBranchRole(req.user?.role) && !isSameBranchValue(existingItem.branch, branchAuth.branch)) {
+      return res.status(403).json({ error: 'Branch access denied' });
+    }
     const item = await Item.findOneAndDelete(query);
     if (!item) return res.status(404).json({ error: 'Item not found' });
 

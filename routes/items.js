@@ -31,15 +31,18 @@ const imageUpload = multer({
   }
 });
 
+const authenticate = require('../middlewares/authenticate');
 const requireAdmin = require('../middlewares/requireAdmin');
+
+router.use(authenticate);
 
 router.get('/', itemController.getItems);
 
 
-// Admin-only: add/update inventory
+// Admin/Reception (plus employee POST item): add/update inventory
 router.post('/', requireAdmin, itemController.createItem);
 router.post('/upload-excel', requireAdmin, upload.single('excelFile'), itemController.uploadExcel);
-router.post('/upload-image', requireAdmin, imageUpload.single('image'), itemController.uploadImage);
+router.post('/upload-image', imageUpload.single('image'), itemController.uploadImage);
 
 router.get('/:id', itemController.getItem);
 router.patch('/:id', requireAdmin, itemController.updateItem);

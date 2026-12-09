@@ -21,13 +21,30 @@ if (!fs.existsSync(uploadsDir)) {
 }
 
 const compression = require('compression');
+const { isAllowedCorsOrigin } = require('./utils/authSession');
+
+app.set('trust proxy', 1);
 
 // Middleware
-app.use(compression());
-app.use(cors({
-  origin: true, // Dynamically reflects your frontend origin (fixes port mismatches like 5174)
-  credentials: true,
-}));
+app.use(compression({ threshold: 1024, level: 6 }));
+app.use((req, res, next) => {
+  cors({
+    origin: (origin, callback) => {
+      if (isAllowedCorsOrigin(origin, req.get('host'))) {
+        callback(null, true);
+      } else {
+        callback(new Error('Origin not allowed by CORS'));
+      }
+    },
+    credentials: true,
+    maxAge: 86400,
+  })(req, res, (err) => {
+    if (err) {
+      return res.status(403).json({ error: 'CORS origin denied' });
+    }
+    next();
+  });
+});
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 app.use('/uploads', express.static(uploadsDir, {
@@ -71,12 +88,14 @@ app.use('/api', (req, res, next) => {
 
 // Routes
 const authController = require('./controllers/authController');
+const authenticate = require('./middlewares/authenticate');
+const requireAdmin = require('./middlewares/requireAdmin');
 
-// Staff management endpoints
-app.get('/api/auth/users', authController.getUsers);
-app.put('/api/auth/users/:identifier/status', authController.updateUserStatus);
-app.put('/api/auth/users/:identifier/password', authController.updateUserPassword);
-app.delete('/api/auth/users/:identifier', authController.deleteUser);
+// Staff management endpoints (Admin only)
+app.get('/api/auth/users', authenticate, requireAdmin.strictAdmin, authController.getUsers);
+app.put('/api/auth/users/:identifier/status', authenticate, requireAdmin.strictAdmin, authController.updateUserStatus);
+app.put('/api/auth/users/:identifier/password', authenticate, requireAdmin.strictAdmin, authController.updateUserPassword);
+app.delete('/api/auth/users/:identifier', authenticate, requireAdmin.strictAdmin, authController.deleteUser);
 
 // Auth routes
 function safeRequire(routePath) {
@@ -121,11 +140,24 @@ const User = require('./models/User');
 
 async function migrateBranchData() {
   try {
-    await Item.updateMany({ $or: [{ branch: { $exists: false } }, { branch: null }, { branch: '' }] }, { $set: { branch: 'Shop 1' } });
-    await Customer.updateMany({ $or: [{ branch: { $exists: false } }, { branch: null }, { branch: '' }] }, { $set: { branch: 'Shop 1' } });
-    await Rental.updateMany({ $or: [{ branch: { $exists: false } }, { branch: null }, { branch: '' }] }, { $set: { branch: 'Shop 1' } });
-    await User.updateMany({ $or: [{ branch: { $exists: false } }, { branch: null }, { branch: '' }] }, { $set: { branch: 'Shop 1' } });
-    console.log('[DB] Multi-branch migration complete. Existing records assigned to Shop 1.');
+    const missingBranchQuery = { $or: [{ branch: { $exists: false } }, { branch: null }, { branch: '' }] };
+    const [hasUnbranchedItems, hasUnbranchedCustomers, hasUnbranchedRentals, hasUnbranchedUsers] = await Promise.all([
+      Item.exists(missingBranchQuery),
+      Customer.exists(missingBranchQuery),
+      Rental.exists(missingBranchQuery),
+      User.exists(missingBranchQuery),
+    ]);
+
+    const updates = [];
+    if (hasUnbranchedItems) updates.push(Item.updateMany(missingBranchQuery, { $set: { branch: 'Shop 1' } }));
+    if (hasUnbranchedCustomers) updates.push(Customer.updateMany(missingBranchQuery, { $set: { branch: 'Shop 1' } }));
+    if (hasUnbranchedRentals) updates.push(Rental.updateMany(missingBranchQuery, { $set: { branch: 'Shop 1' } }));
+    if (hasUnbranchedUsers) updates.push(User.updateMany(missingBranchQuery, { $set: { branch: 'Shop 1' } }));
+
+    if (updates.length > 0) {
+      await Promise.all(updates);
+      console.log('[DB] Multi-branch migration complete. Existing records assigned to Shop 1.');
+    }
   } catch (err) {
     console.error('[DB] Migration error:', err.message);
   }
@@ -174,7 +206,8 @@ async function fixIndexes() {
       console.log('[DB] Dropped legacy global customId_1 index from items collection.');
     }
     await Item.syncIndexes();
-    console.log('[DB] Synced indexes for Item model (compound customId + branch index is active).');
+    await Rental.createIndexes();
+    console.log('[DB] Synced indexes for Item model and ensured Rental query indexes.');
   } catch (err) {
     console.warn('[DB] Index fix warning:', err.message);
   }
@@ -190,24 +223,21 @@ async function migrateBillSecurityData() {
           _id: '$billNo',
           count: { $sum: 1 },
           totalSecurity: { $sum: '$securityAmount' },
-          maxBillSec: { $max: '$billSecurityAmount' }
+          maxBillSec: { $max: '$billSecurityAmount' },
+          returnedCount: { $sum: { $cond: [{ $eq: ['$status', 'returned'] }, 1, 0] } },
         }
       },
-      { $match: { count: { $gt: 1 } } }
+      { $match: { count: { $gt: 1 }, totalSecurity: { $gt: 0 }, returnedCount: 0 } }
     ]);
 
     for (const bill of bills) {
       const billNo = bill._id;
       const totalSec = Math.max(bill.totalSecurity || 0, bill.maxBillSec || 0);
-      if (totalSec > 0) {
-        const rentals = await Rental.find({ billNo });
-        const allPending = rentals.every(r => r.status !== 'returned');
-        if (allPending) {
-          await Rental.updateMany(
-            { billNo },
-            { $set: { billSecurityAmount: totalSec, securityAmount: 0 } }
-          );
-        }
+      if (totalSec > 0 && (bill.totalSecurity || 0) > 0) {
+        await Rental.updateMany(
+          { billNo },
+          { $set: { billSecurityAmount: totalSec, securityAmount: 0 } }
+        );
       }
     }
   } catch (err) {
@@ -220,7 +250,14 @@ if (!process.env.MONGODB_URI) {
   dbError = 'MONGODB_URI is missing in .env file';
   console.error('[DB] ' + dbError);
 } else {
-  mongoose.connect(process.env.MONGODB_URI)
+  mongoose.connect(process.env.MONGODB_URI, {
+    maxPoolSize: 20,
+    minPoolSize: 2,
+    serverSelectionTimeoutMS: 8000,
+    socketTimeoutMS: 20000,
+    compressors: ['zlib'],
+    zlibCompressionLevel: 6,
+  })
     .then(async () => {
       dbReady = true;
       dbError = null;
